@@ -1,0 +1,9 @@
+# These are the "libraries" (pre-written tools) our project needs.
+# You install them by running this in your terminal:
+#     pip install -r requirements.txt
+
+yfinance      # Fetches real stock market data for free (no signup needed)
+pandas        # Organizes data into neat, spreadsheet-like tables
+anthropic     # Lets our script talk to Claude (the AI that writes the daily brief)
+google-genai   # Lets our script talk to Google Gemini (has a free tier)
+gspread       # Lets our script read and write Google Sheets
