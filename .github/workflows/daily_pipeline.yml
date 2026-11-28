@@ -1,0 +1,101 @@
+# ====================================================================
+# DAILY NSE RISK PIPELINE
+# ====================================================================
+# What this file is, in plain English:
+#   A RECIPE that tells GitHub's computers to run your 5 scripts for you,
+#   every weekday after the Indian stock market closes. You do not need
+#   your laptop on.
+#
+# YAML rule: indentation (spaces) matters. Do not use the Tab key.
+# ====================================================================
+
+name: Daily NSE risk pipeline
+
+# ---- WHEN to run -------------------------------------------------------
+on:
+  schedule:
+    # cron = "minute hour day-of-month month day-of-week", always in UTC.
+    # "30 10 * * 1-5" = 10:30 UTC = 4:00 PM India time, Monday to Friday.
+    # NSE closes at 3:30 PM India time, so the day's prices are final.
+    - cron: "30 10 * * 1-5"
+  # This adds a "Run workflow" button on GitHub, so you can test any time.
+  workflow_dispatch:
+
+# ---- PERMISSIONS -------------------------------------------------------
+# "write" lets the job save the daily-brief history back into your repo.
+permissions:
+  contents: write
+
+# ---- SAFETY: never run two copies at the same time ---------------------
+concurrency:
+  group: daily-pipeline
+  cancel-in-progress: false
+
+# ---- WHAT to run -------------------------------------------------------
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest       # a fresh Linux computer from GitHub
+    timeout-minutes: 20          # stop if something hangs
+
+    steps:
+      # 1. Copy your repository's files onto the fresh computer.
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      # 2. Install Python (the fresh computer has none of your setup).
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip             # remember downloads, so later runs are faster
+
+      # 3. Install the libraries listed in requirements.txt.
+      - name: Install libraries
+        run: pip install -r requirements.txt
+
+      # 4. Run your five scripts, one step each. If any step fails, the
+      #    run stops and turns red. GitHub emails you about failures.
+      #    "working-directory: scripts" = run from the scripts folder,
+      #    exactly like you do on your laptop.
+      - name: "Stage 1: fetch prices"
+        working-directory: scripts
+        run: python 01_fetch_data.py
+
+      - name: "Stage 2: clean data"
+        working-directory: scripts
+        run: python 02_clean_data.py
+
+      - name: "Stage 3: calculate risk metrics"
+        working-directory: scripts
+        run: python 03_transform_data.py
+
+      - name: "Stage 4: write the AI brief"
+        working-directory: scripts
+        env:
+          # Secrets are hidden passwords you store in GitHub settings.
+          # They are handed to the script here and never shown in logs.
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python 04_generate_insights.py
+
+      - name: "Stage 5: upload to Google Sheets"
+        working-directory: scripts
+        env:
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+        run: python 05_upload_to_sheets.py
+
+      # 5. The fresh computer is deleted after the run, so the history of
+      #    daily briefs would be lost. Save it back into the repo.
+      #    Skips quietly if nothing changed.
+      - name: Save the brief history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/daily_insights.csv
+          if git diff --cached --quiet; then
+            echo "No change to save."
+          else
+            git commit -m "Daily brief $(date -u +%F)"
+            git pull --rebase
+            git push
+          fi
