@@ -1,0 +1,14 @@
+# ---- SECRETS: never upload these to GitHub! ----
+# The robot's key file (anyone with it can edit your Google Sheet)
+service_account.json
+*credentials*.json
+
+# ---- Data files rebuilt on every run: do not store them ----
+data/*.csv
+data/*.txt
+# ...except the daily-brief history, which we DO keep
+!data/daily_insights.csv
+
+# ---- Python clutter ----
+__pycache__/
+*.pyc
