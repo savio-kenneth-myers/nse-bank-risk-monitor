@@ -27,6 +27,7 @@ SETUP NEEDED (one time):
 """
 
 import os                    # file paths + reading environment variables
+import re                    # pattern matching, used to read version numbers in model names
 import pandas as pd          # table handling
 from datetime import datetime
 
@@ -48,7 +49,7 @@ AI_PROVIDER = "gemini"
 # If you get a "model not found" error, open Google AI Studio
 # (aistudio.google.com), look at the list of models, and paste a current
 # free "Flash" or "Flash-Lite" model name below.
-GEMINI_MODEL = "gemini-flash-lite-latest"
+GEMINI_MODEL = "gemini-2.5-flash-lite"
 CLAUDE_MODEL = "claude-haiku-5-5"
 
 MAX_TOKENS = 600           # maximum answer length for Claude (~450 words)
@@ -229,10 +230,39 @@ def ask_claude(fact_sheet):
 
 
 # ---- STEP 5b: FUNCTION that asks Gemini (the FREE option) ----
+def find_gemini_models(client):
+    """
+    Asks Google which models exist TODAY and returns their names, best first.
+    "Best" = stable (not preview) > "lite" (cheap, fast) > higher version.
+    Models change names often, so we ask instead of guessing.
+    """
+    ranked = []
+    for m in client.models.list():
+        name = str(m.name).replace("models/", "")
+        low = name.lower()
+        actions = getattr(m, "supported_actions", None) or []
+        if actions and "generateContent" not in actions:
+            continue                       # cannot write text, skip
+        if "flash" not in low:
+            continue                       # we want the fast, cheap family
+        if any(bad in low for bad in ("image", "tts", "audio", "live", "embedding",
+                                      "robotics", "computer", "learnlm", "gemma", "native", "dialog")):
+            continue                       # special-purpose models, skip
+        stable = not ("preview" in low or "exp" in low)
+        lite = "lite" in low
+        numbers = re.findall(r"\d+(?:\.\d+)?", low)
+        version = float(numbers[0]) if numbers else 0.0
+        ranked.append(((stable, lite, version), name))
+    ranked.sort(reverse=True)
+    return [name for _, name in ranked]
+
+
 def ask_gemini(fact_sheet):
     """
     Sends the fact sheet to Google's Gemini and returns the brief as text.
     Returns None if anything goes wrong (the caller handles that).
+    If the model name is not found (404), it asks Google for the current
+    model list and tries the best ones.
     """
 
     # Look for the secret key in an environment variable named GEMINI_API_KEY.
@@ -242,34 +272,41 @@ def ask_gemini(fact_sheet):
         return None
 
     try:
-        # Import here so the script still runs for people who haven't
-        # installed this library (they just get the fallback summary).
         from google import genai
         from google.genai import types
 
-        # Create the "connection" to Gemini using our secret key.
         client = genai.Client(api_key=api_key)
+        to_try = [GEMINI_MODEL]     # start with the model named at the top
+        asked_google = False        # have we asked for the model list yet?
+        position = 0
 
-        # Send the request. Same idea as the Claude version:
-        #   model    = which Gemini to use
-        #   contents = our fact sheet (the actual question)
-        #   config   = settings, including the "job description"
-        #              (system_instruction) and maximum answer length.
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents="Here is today's fact sheet:\n\n" + fact_sheet,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                max_output_tokens=GEMINI_MAX_TOKENS,
-            ),
-        )
-
-        # The answer text lives in response.text. If it's empty (it can
-        # happen), we return None so the backup plan runs instead.
-        if not response.text:
-            print("Gemini returned an empty answer.")
-            return None
-        return response.text
+        while position < len(to_try) and position < 6:    # at most 6 attempts
+            model = to_try[position]
+            position += 1
+            try:
+                response = client.models.generate_content(
+                    model=model,
+                    contents="Here is today's fact sheet:\n\n" + fact_sheet,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SYSTEM_PROMPT,
+                        max_output_tokens=GEMINI_MAX_TOKENS,
+                    ),
+                )
+                if response.text:
+                    print(f"Gemini model used: {model}")
+                    return response.text
+                print(f"  Model {model} gave an empty answer.")
+            except Exception as error:
+                text = str(error)
+                print(f"  Model {model} failed: {text[:200]}")
+                if "API key" in text or "PERMISSION" in text or "401" in text or "403" in text:
+                    return None     # key problem: other models will fail too
+                if ("404" in text or "NOT_FOUND" in text) and not asked_google:
+                    asked_google = True
+                    found = find_gemini_models(client)
+                    print("  Models available today (best first):", found[:6])
+                    to_try += [m for m in found if m not in to_try]
+        return None
 
     except Exception as error:
         print(f"AI step failed: {error}")
